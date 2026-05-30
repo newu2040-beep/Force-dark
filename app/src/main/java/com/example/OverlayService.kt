@@ -20,6 +20,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.delay
+import android.app.usage.UsageStatsManager
+
 class OverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
@@ -27,6 +31,7 @@ class OverlayService : Service() {
     private val serviceJob = Job()
     private val serviceScope = CoroutineScope(Dispatchers.Main + serviceJob)
     private lateinit var settingsRepository: SettingsRepository
+    private val currentPackageName = MutableStateFlow<String>("")
 
     override fun onCreate() {
         super.onCreate()
@@ -38,6 +43,25 @@ class OverlayService : Service() {
 
         setupOverlay()
         observeSettings()
+        startPackageTracking()
+    }
+
+    private fun startPackageTracking() {
+        val usageStatsManager = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        serviceScope.launch(Dispatchers.IO) {
+            while (true) {
+                val time = System.currentTimeMillis()
+                val stats = usageStatsManager.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, time - 1000 * 10, time)
+                if (stats != null) {
+                    val sortedStats = stats.sortedByDescending { it.lastTimeUsed }
+                    if (sortedStats.isNotEmpty()) {
+                        val packageName = sortedStats.first().packageName
+                        currentPackageName.value = packageName
+                    }
+                }
+                delay(1000)
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -89,8 +113,18 @@ class OverlayService : Service() {
                 settingsRepository.autoSchedule,
                 settingsRepository.extraDimEnabled
             ) { bI, aS, eDE -> Triple(bI, aS, eDE) }
+
+            val f3 = combine(
+                settingsRepository.extraDimIntensity,
+                settingsRepository.globalForceDark,
+                currentPackageName,
+                settingsRepository.allPreferences
+            ) { eDI, gFD, cPkg, prefs ->
+                val isAppEnabled = prefs[androidx.datastore.preferences.core.booleanPreferencesKey("app_$cPkg")] ?: false
+                Tuple4(eDI, gFD, cPkg, isAppEnabled)
+            }
             
-            combine(f1, f2, settingsRepository.extraDimIntensity) { (rE, rI, bE), (bI, aS, eDE), eDI ->
+            combine(f1, f2, f3) { (rE, rI, bE), (bI, aS, eDE), (eDI, gFD, cPkg, isAppEnabled) ->
                 val readingEnabled = rE
                 val readingIntensity = rI
                 val batteryEnabled = bE
@@ -105,14 +139,23 @@ class OverlayService : Service() {
                     hour >= 18 || hour < 6 // 6 PM to 6 AM local time
                 } else true
 
+                val isDarkEnabledForApp = gFD || isAppEnabled
+
+                // If this app is supposed to be forced dark, we just reuse the battery saver or extra dim mechanism
+                // to turn the screen dark if not using extra dim or reading mode. Wait, actually force dark should be a standard dark transparent overlay
+                // if we can't actually change the app theme.
+                val darkIntensity = if (isDarkEnabledForApp) 0.5f else 0f
+
                 updateOverlayColor(
                     if (readingEnabled && isScheduledActive) readingIntensity else 0f,
-                    if (batteryEnabled && isScheduledActive) batteryIntensity else 0f,
+                    if (batteryEnabled && isScheduledActive) maxOf(batteryIntensity, darkIntensity) else darkIntensity,
                     if (extraDimEnabled && isScheduledActive) extraDimIntensity else 0f
                 )
             }.collect {}
         }
     }
+
+    data class Tuple4<T1, T2, T3, T4>(val t1: T1, val t2: T2, val t3: T3, val t4: T4)
 
     private fun updateOverlayColor(readingIntensity: Float, batteryIntensity: Float, extraDimIntensity: Float) {
         // Blending logic:

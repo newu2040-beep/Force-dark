@@ -37,6 +37,7 @@ class SettingsRepository(private val context: Context) {
     
     val globalForceDark: Flow<Boolean> = context.dataStore.data.map { it[GLOBAL_FORCE_DARK] ?: false }
     val autoSchedule: Flow<Boolean> = context.dataStore.data.map { it[AUTO_SCHEDULE] ?: false }
+    val allPreferences: Flow<Preferences> = context.dataStore.data
 
     suspend fun setAppTheme(theme: String) {
         context.dataStore.edit { it[APP_THEME] = theme }

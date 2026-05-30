@@ -54,6 +54,10 @@ class MainActivity : ComponentActivity() {
         checkAndStartService()
     }
 
+    private val usageStatsPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { }
+
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
@@ -81,7 +85,10 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme(darkTheme = isDark) {
                 MainScreen(
                     viewModel = viewModel,
-                    onRequestOverlayPermission = { requestOverlayPermission() }
+                    onRequestOverlayPermission = { 
+                        requestOverlayPermission() 
+                        requestUsageStatsPermission()
+                    }
                 )
             }
         }
@@ -114,6 +121,32 @@ class MainActivity : ComponentActivity() {
                     Uri.parse("package:$packageName")
                 )
                 overlayPermissionLauncher.launch(intent)
+            }
+        }
+    }
+
+    private fun requestUsageStatsPermission() {
+        val appOps = getSystemService(android.content.Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                android.os.Process.myUid(), packageName
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+                android.os.Process.myUid(), packageName
+            )
+        }
+        
+        if (mode != android.app.AppOpsManager.MODE_ALLOWED) {
+            val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                startActivity(intent)
+            } catch (e: Exception) {
+                // Ignore if not supported on the device
             }
         }
     }
@@ -254,7 +287,7 @@ fun MainScreen(
                 if (selectedTab == 0) {
                     DashboardTab(viewModel, onRequestOverlayPermission)
                 } else {
-                    AppsTab(viewModel)
+                    AppsTab(viewModel, onRequestOverlayPermission)
                 }
             }
         }
@@ -330,6 +363,7 @@ fun DashboardTab(
                             checked = forceDark,
                             onCheckedChange = { 
                                 viewModel.setGlobalForceDark(it)
+                                if (it) onRequestOverlayPermission()
                             }
                         )
                     }
@@ -475,7 +509,10 @@ fun FeatureCard(
 }
 
 @Composable
-fun AppsTab(viewModel: MainViewModel) {
+fun AppsTab(
+    viewModel: MainViewModel,
+    onRequestOverlayPermission: () -> Unit
+) {
     val apps by viewModel.installedApps.collectAsState()
 
     LazyColumn(
@@ -497,7 +534,10 @@ fun AppsTab(viewModel: MainViewModel) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { viewModel.toggleAppForceDark(appInfo.packageName, !isForceDark) }
+                    .clickable { 
+                        viewModel.toggleAppForceDark(appInfo.packageName, !isForceDark)
+                        if (!isForceDark) onRequestOverlayPermission()
+                    }
                     .padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -532,7 +572,10 @@ fun AppsTab(viewModel: MainViewModel) {
                 
                 Switch(
                     checked = isForceDark,
-                    onCheckedChange = { viewModel.toggleAppForceDark(appInfo.packageName, it) }
+                    onCheckedChange = { 
+                        viewModel.toggleAppForceDark(appInfo.packageName, it)
+                        if (it) onRequestOverlayPermission()
+                    }
                 )
             }
         }
